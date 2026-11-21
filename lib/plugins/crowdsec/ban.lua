@@ -5,12 +5,16 @@ local template = require "plugins.crowdsec.template"
 local M = {_TYPE='module', _NAME='ban.funcs', _VERSION='1.0-0'}
 
 M.template_str = ""
+M.appsec_template_str = ""
 M.redirect_location = ""
 M.ret_code = ngx.HTTP_FORBIDDEN
 
 
-function M.new(template_path, redirect_location, ret_code)
+function M.new(template_path, redirect_location, ret_code, appsec_template_path)
+    M.template_str = ""
+    M.appsec_template_str = ""
     M.redirect_location = redirect_location
+    M.ret_code = ngx.HTTP_FORBIDDEN
 
     ret_code_ok = false
     if ret_code ~= nil and ret_code ~= 0 and ret_code ~= "" then
@@ -31,6 +35,17 @@ function M.new(template_path, redirect_location, ret_code)
         M.template_str = utils.read_file(template_path)
         if M.template_str ~= nil then
             template_file_ok = true
+        end
+    end
+
+    if appsec_template_path ~= nil and appsec_template_path ~= "" then
+        if utils.file_exist(appsec_template_path) == true then
+            local appsec_tpl = utils.read_file(appsec_template_path)
+            if appsec_tpl ~= nil then
+                M.appsec_template_str = appsec_tpl
+            end
+        else
+            ngx.log(ngx.ERR, "APPSEC_TEMPLATE_PATH '" .. appsec_template_path .. "' doesn't exist, falling back to ban template for AppSec bans")
         end
     end
 
@@ -58,6 +73,15 @@ function M.apply(...)
     end
 
     ngx.log(ngx.DEBUG, "BAN: status=" .. status .. ", redirect_location=" .. M.redirect_location .. ", template_str=" .. M.template_str)
+    if context ~= nil and context.remediation_source == "appsec" and M.appsec_template_str ~= "" then
+        ngx.header.content_type = "text/html"
+        ngx.header.cache_control = "no-cache"
+        ngx.status = status
+        local view = template.compile(M.appsec_template_str, template.request_vars(status, context), true)
+        ngx.say(view)
+        ngx.exit(status)
+        return
+    end
     if M.redirect_location ~= "" then
         ngx.redirect(M.redirect_location)
         return
