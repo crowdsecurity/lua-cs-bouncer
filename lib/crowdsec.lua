@@ -854,6 +854,20 @@ function csmod.Allow(ip)
     end
   end
 
+  -- check whether an active LAPI captcha decision has already been solved by this IP.
+  -- if so, LAPI is allowing the request through, so AppSec must still inspect it
+  -- (even when ALWAYS_SEND_TO_APPSEC is false) and any pending AppSec captcha
+  -- submission must be verified.
+  local lapi_captcha_validated = false
+  if not ok and effective_lapi_remediation == "captcha" and captcha_ok then
+    local bouncer_key = captcha_cache_key(ip, flag.BOUNCER_SOURCE, decision_id)
+    local b_uri, b_flags = ngx.shared.crowdsec_cache:get(bouncer_key)
+    local b_source, b_state = flag.GetFlags(b_flags)
+    if b_uri ~= nil and b_state == flag.VALIDATED_STATE and b_source == flag.BOUNCER_SOURCE then
+      lapi_captcha_validated = true
+    end
+  end
+
   -- if captcha can be used (configuration is valid) and LAPI is not banning the IP,
   -- we check whether this request is the submission of a captcha we are waiting for.
   -- this is done before querying the appsec: the form is posted back to the URI that
@@ -872,7 +886,7 @@ function csmod.Allow(ip)
         previous_uri = b_uri
         source = b_source
         state_id = b_state
-      elseif bouncer_key ~= "captcha_" .. ip and is_appsec_enabled() and is_always_send_to_appsec() then
+      elseif bouncer_key ~= "captcha_" .. ip and is_appsec_enabled() and (lapi_captcha_validated or is_always_send_to_appsec()) then
         local a_uri, a_flags = ngx.shared.crowdsec_cache:get("captcha_" .. ip)
         local a_source, a_state = flag.GetFlags(a_flags)
         if a_uri ~= nil and a_state == flag.VERIFY_STATE and a_source == flag.APPSEC_SOURCE then
@@ -947,10 +961,11 @@ function csmod.Allow(ip)
     end
   end
 
-  -- check with appSec if the remediation component doesn't have decisions for the IP
+  -- check with appSec if the remediation component is allowing the IP through
+  -- (no LAPI decision, or its LAPI captcha has already been solved)
   -- OR
-  -- that user configured the remediation component to always check on the appSec (even if there is a decision for the IP)
-  if is_appsec_enabled() and (ok == true or is_always_send_to_appsec())  then
+  -- the user configured the remediation component to always check on the appSec
+  if is_appsec_enabled() and (ok == true or lapi_captcha_validated or is_always_send_to_appsec())  then
     local appsecOk, appsecRemediation, status_code, appsec_resp, err = csmod.AppSecCheck(ip)
     if err ~= nil then
       ngx.log(ngx.ERR, "AppSec check: " .. err)
