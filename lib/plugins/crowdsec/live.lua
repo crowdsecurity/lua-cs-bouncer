@@ -159,7 +159,14 @@ function live:live_query_process(res, ip, cache_expiration, bouncing_on_type, li
   end
 
   local cache_value = decision_utils.encode_single(best)
-  local succ, err, forcible = live.cache:set("decision_cache/" .. best.key, cache_value, cache_expiration, 0)
+  local cache_flags = 0
+  if best.expires_at ~= nil and best.expires_at > 0 then
+    local exp_ts = math.floor(ngx.time() + best.expires_at)
+    if exp_ts > 1 and exp_ts <= 4294967295 then
+      cache_flags = exp_ts
+    end
+  end
+  local succ, err, forcible = live.cache:set("decision_cache/" .. best.key, cache_value, cache_expiration, cache_flags)
   ngx.log(ngx.DEBUG, "[CACHE] Adding '" .. best.key .. "' in cache for '" .. cache_expiration .. "' seconds with decision type'" .. best.type .. "'with origin'" .. best.origin) --debug
   if not succ then
     ngx.log(ngx.ERR, "failed to add " .. tostring(best.value) .. " : " .. err)
@@ -168,7 +175,7 @@ function live:live_query_process(res, ip, cache_expiration, bouncing_on_type, li
     ngx.log(ngx.ERR, "Lua shared dict (crowdsec cache) is full, please increase dict size in config")
   end
 
-  return false, best.type, best.origin, nil, best.id
+  return false, best.type, best.origin, nil, best.id, best.expires_at
 end
 
 return live

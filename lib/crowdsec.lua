@@ -580,6 +580,7 @@ function csmod.allowIp(ip)
     local ip_network_address = key_parts[3]
     local netmasks = iputils.netmasks_by_key_type[key_type]
     local best = nil
+    local best_remaining_ttl = nil
     local has_none = false
     for _, netmask in ipairs(netmasks) do
       local item
@@ -601,6 +602,18 @@ function csmod.allowIp(ip)
           if candidate ~= nil then
             if decision_utils.is_higher_precedence(candidate, best) then
               best = candidate
+              if candidate.expires_at ~= nil and candidate.expires_at > 0 then
+                best_remaining_ttl = math.max(0, candidate.expires_at - now)
+              elseif flag_id ~= nil and flag_id > 1 then
+                best_remaining_ttl = math.max(0, flag_id - now)
+              else
+                local rem = runtime.cache:ttl("decision_cache/" .. item)
+                if rem ~= nil and rem > 0 then
+                  best_remaining_ttl = rem
+                else
+                  best_remaining_ttl = nil
+                end
+              end
             end
             if best.type == "ban" then
               break
@@ -615,19 +628,19 @@ function csmod.allowIp(ip)
         ngx.log(ngx.DEBUG, "'" .. "ipversion: " .. ip_version .. " origin: " .. best.origin .. "' is counted")
         metrics:increment("dropped", 1, {ip_type=ip_version, origin=best.origin})
       end
-      return false, best.type or "", nil, best.id
+      return false, best.type or "", nil, best.id, best_remaining_ttl
     end
     if has_none then
-      return true, nil, nil, nil
+      return true, nil, nil, nil, nil
     end
   end
 
   -- if live mode, query lapi
   if runtime.conf["MODE"] == "live" then
     ngx.log(ngx.DEBUG, "live mode")
-    local ok, remediation, origin, err, decision_id
+    local ok, remediation, origin, err, decision_id, remaining_ttl
     if runtime.conf["USE_TLS_AUTH"] then
-      ok, remediation, origin, err, decision_id = live:live_query_tls(
+      ok, remediation, origin, err, decision_id, remaining_ttl = live:live_query_tls(
         ip,
         runtime.conf["API_URL"],
         runtime.conf["REQUEST_TIMEOUT"],
@@ -641,7 +654,7 @@ function csmod.allowIp(ip)
         runtime.conf["SCENARIOS_NOT_CONTAINING"]
       )
     else
-      ok, remediation, origin, err, decision_id = live:live_query_api(
+      ok, remediation, origin, err, decision_id, remaining_ttl = live:live_query_api(
         ip,
         runtime.conf["API_URL"],
         runtime.conf["REQUEST_TIMEOUT"],
@@ -667,9 +680,9 @@ function csmod.allowIp(ip)
     if remediation ~= nil and remediation == "ban" then
       metrics:increment("dropped", 1, {ip_type=ip_version, origin=origin} )
     end
-    return ok, remediation, err, decision_id
+    return ok, remediation, err, decision_id, remaining_ttl
   end
-  return true, nil, nil, nil
+  return true, nil, nil, nil, nil
 end
 
 --- @return boolean: true if the IP did not trigger any WAF rule, false otherwise
@@ -790,6 +803,7 @@ function csmod.Allow(ip)
   local ret_code = nil
   local remediation = ""
   local decision_id = nil
+  local remaining_ttl = nil
   local appsec_response = nil
   local ok = true
   local err = ""
@@ -821,7 +835,7 @@ function csmod.Allow(ip)
       ngx.exit(ngx.DECLINED)
     end
 
-    ok, remediation, err, decision_id = csmod.allowIp(ip)
+    ok, remediation, err, decision_id, remaining_ttl = csmod.allowIp(ip)
     if err ~= nil then
       ngx.log(ngx.ERR, "[Crowdsec] bouncer error: " .. err)
     end
@@ -995,9 +1009,15 @@ function csmod.Allow(ip)
   end
 
   if not ok then
+      local template_ctx = {
+        remote_addr = ip,
+        remediation_source = flag.Flags[remediationSource] or "",
+        decision_id = remediationSource == flag.BOUNCER_SOURCE and decision_id or nil,
+        remaining_ttl = remediationSource == flag.BOUNCER_SOURCE and remaining_ttl or nil,
+      }
       if remediation == "ban" then
         ngx.log(ngx.ALERT, "[Crowdsec] denied '" .. ip .. "' with '"..remediation.."' (by " .. flag.Flags[remediationSource] .. ")")
-        ban.apply(ret_code)
+        ban.apply(ret_code, template_ctx)
         return
       end
       if remediation == "challenge" then
@@ -1007,7 +1027,7 @@ function csmod.Allow(ip)
           return
         else
           ngx.log(ngx.ERR, "[Crowdsec] challenge remediation for '" .. ip .. "' but no response data, falling back to ban")
-          ban.apply(ret_code)
+          ban.apply(ret_code, template_ctx)
           return
         end
       end
@@ -1039,7 +1059,7 @@ function csmod.Allow(ip)
                 ngx.log(ngx.ERR, "Lua shared dict (crowdsec cache) is full, please increase dict size in config")
               end
               ngx.log(ngx.ALERT, "[Crowdsec] denied '" .. ip .. "' with '"..remediation.."'")
-              captcha.apply()
+              captcha.apply(template_ctx)
               return
           end
       end

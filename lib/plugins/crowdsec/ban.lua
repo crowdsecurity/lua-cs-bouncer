@@ -1,4 +1,5 @@
 local utils = require "plugins.crowdsec.utils"
+local template = require "plugins.crowdsec.template"
 
 
 local M = {_TYPE='module', _NAME='ban.funcs', _VERSION='1.0-0'}
@@ -45,6 +46,7 @@ end
 function M.apply(...)
     local args = {...}
     local ret_code = args[1]
+    local context = args[2]
 
     ngx.log(ngx.DEBUG, "args:" .. tostring(args[1]))
 
@@ -64,7 +66,8 @@ function M.apply(...)
         ngx.header.content_type = "text/html"
         ngx.header.cache_control = "no-cache"
         ngx.status = status
-        ngx.say(M.template_str)
+        local view = template.compile(M.template_str, template.request_vars(status, context), true)
+        ngx.say(view)
         ngx.exit(status)
         return
     end
