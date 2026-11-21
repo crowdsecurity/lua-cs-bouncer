@@ -285,7 +285,11 @@ location = /seed {
         if ngx.var.arg_source == "appsec" then
             source = flag.APPSEC_SOURCE
         end
-        ngx.shared.crowdsec_cache:set("captcha_" .. ngx.var.arg_ip, "/t", 3600, bit.bor(flag.VALIDATED_STATE, source))
+        local key = "captcha_" .. ngx.var.arg_ip
+        if ngx.var.arg_id ~= nil and ngx.var.arg_id ~= "" then
+            key = key .. "_" .. ngx.var.arg_id
+        end
+        ngx.shared.crowdsec_cache:set(key, "/t", 3600, bit.bor(flag.VALIDATED_STATE, source))
         ngx.say("seeded")
     }
 }
@@ -297,7 +301,7 @@ X-Forwarded-For: 1.1.1.22
 [
     "GET /seed?ip=1.1.1.22&source=appsec",
     "GET /t",
-    "GET /seed?ip=1.1.1.22&source=bouncer",
+    "GET /seed?ip=1.1.1.22&source=bouncer&id=1",
     "GET /t",
 ]
 

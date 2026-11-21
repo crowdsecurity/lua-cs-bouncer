@@ -1,6 +1,8 @@
 local utils = require "plugins.crowdsec.utils"
 local cjson = require "cjson"
 local metrics = require "plugins.crowdsec.metrics"
+local flag = require "plugins.crowdsec.flag"
+local decision_utils = require "plugins.crowdsec.decisions"
 local stream = {}
 
 stream.__index = stream
@@ -13,41 +15,31 @@ stream.cache = ngx.shared.crowdsec_cache
   -- second dimension is the origin
 local function get_decisions_count()
   local table_count = {}
+  local now = ngx.now()
   local keys = stream.cache:get_keys(0)
   for _, key in ipairs(keys) do
     if utils.starts_with(key, "decision_cache/") then
-      -- example of decision key value:
-      -- Decision key: decision_cache/ipv4_4294967295_165063348
-      -- Decision string: ban/lists:crowdsec_proxy/ipv4
-      ----
-      -- Decision key: decision_cache/ipv4_4294967295_1679502004
-      -- decision string ban/lists:crowdsec_public_scanners/ipv4
       local decision_string = stream.cache:get(key)
-      local  t = utils.split_on_delimiter(decision_string,"/")
-      if t == nil then
-        ngx.log(ngx.ERR, "decision string without /" .. decision_string)
+      local best = decision_utils.get_best_from_cache_value(decision_string, now)
+      if best == nil then
         goto continue
       end
-      if t[1] == nil then
-        ngx.log(ngx.ERR, "decision string without remediation: " .. decision_string)
+      if best.origin == nil or best.origin == "" then
+        ngx.log(ngx.ERR, "decision string without origin: " .. tostring(decision_string))
         goto continue
       end
-      if t[2] == nil then
-        ngx.log(ngx.ERR, "decision string without origin: " .. decision_string)
+      if best.ip_type == nil or best.ip_type == "" then
+        ngx.log(ngx.ERR, "decision string without ip type: " .. tostring(decision_string))
         goto continue
       end
-      if t[3] == nil then
-        ngx.log(ngx.ERR, "decision string without ip type: " .. decision_string)
-        goto continue
+      if table_count[best.ip_type] == nil then
+        table_count[best.ip_type] = {}
       end
-      if table_count[t[3]] == nil then
-        table_count[t[3]] = {}
-      end
-      if table_count[t[3]][t[2]] == nil then
-        ngx.log(ngx.DEBUG, "Adding '" .. t[3] .. "/" .. t[2] .. "' in table_count") --debug
-        table_count[t[3]][t[2]] = 1
+      if table_count[best.ip_type][best.origin] == nil then
+        ngx.log(ngx.DEBUG, "Adding '" .. best.ip_type .. "/" .. best.origin .. "' in table_count") --debug
+        table_count[best.ip_type][best.origin] = 1
       else
-        table_count[t[3]][t[2]] = table_count[t[3]][t[2]] + 1
+        table_count[best.ip_type][best.origin] = table_count[best.ip_type][best.origin] + 1
       end
       ::continue::
     end
@@ -63,39 +55,6 @@ local function set_refreshing(value)
   if forcible then
     ngx.log(ngx.ERR, "Lua shared dict (crowdsec cache) is full, please increase dict size in config")
   end
-end
-
---- Parse a golang duration string and return the number of seconds
---- @param duration string: the duration string to parse
---- @return number: the number of seconds
---- @return string: the error message or nil if no error
-local function parse_duration(duration)
-  local match, err = ngx.re.match(duration, "^((?<hours>[0-9]+)h)?((?<minutes>[0-9]+)m)?((?<seconds>[0-9]+)s)?((?<milliseconds>[0-9]+)ms)?((?<microseconds>[0-9]+)(µ|u)s)?((?<nanoseconds>[0-9]+)ns)?$")
-  local ttl = 0
-  if not match or err then
-    if err then
-      ngx.log(ngx.ERR, "Error while parsing duration: " .. err)
-    end
-    return ttl, err
-  end
-  if match["hours"] ~= nil and match["hours"] ~= false then
-    local hours = tonumber(match["hours"])
-    ttl = ttl + (hours * 3600)
-  end
-  if match["minutes"] ~= nil and match["minutes"] ~= false then
-    local minutes = tonumber(match["minutes"])
-    ttl = ttl + (minutes * 60)
-  end
-  if match["seconds"] ~= nil and match["seconds"] ~= false then
-    local seconds = tonumber(match["seconds"])
-    ttl = ttl + seconds
-  end
-  if match["milliseconds"] ~= nil and match["milliseconds"] ~= false then
-    local milliseconds = tonumber(match["milliseconds"])
-    ttl = ttl + (milliseconds / 1000)
-  end
-  --- microseconds and nanoseconds are ignored as they are too small to be useful in this context
-  return ttl, nil
 end
 
 --- Set a value in the stream cache
@@ -122,6 +81,12 @@ end
 ---
 function stream:get(key)
   return stream.cache:get("decision_cache/" .. key)
+end
+
+--- Get the remaining TTL of a key in the stream cache
+---
+function stream:ttl(key)
+  return stream.cache:ttl("decision_cache/" .. key)
 end
 
 function stream:new()
@@ -234,38 +199,53 @@ function stream:stream_query_process(res, bouncing_on_type)
   end
 
   local decisions = cjson.decode(body)
+  local now = ngx.now()
 
   -- process deleted decisions
-  local deleted = {}
   if type(decisions.deleted) == "table" then
     for _, decision in pairs(decisions.deleted) do
-      if decision.origin == "lists" and decisions.scenario ~= nil then
+      if decision.origin == "lists" and decision.scenario ~= nil then
         decision.origin = "lists:" .. decision.scenario
       end
 
       local key, _ = utils.item_to_string(decision.value, decision.scope)
       if key ~= nil then
-        self:delete(key)
+        local existing_val = self:get(key)
+        if existing_val ~= nil then
+          local existing_ttl = self:ttl(key)
+          if existing_ttl ~= nil then
+            local list = decision_utils.decode_cache_value(existing_val, now, existing_ttl)
+            local remaining = decision_utils.remove_decision(list, decision, now)
+            if #remaining == 0 then
+              self:delete(key)
+              ngx.log(ngx.DEBUG, "Deleting '" .. key .. "'")
+            else
+              local encoded, rem_ttl = decision_utils.encode_cache_value(remaining, now)
+              if encoded ~= nil then
+                self:set(key, encoded, rem_ttl, 0)
+              else
+                self:delete(key)
+              end
+            end
+          else
+            self:delete(key)
+          end
+        end
       else
         ngx.log(ngx.WARN, "[Crowdsec] Failed to parse decision value for deletion: " .. tostring(decision.value) .. " with scope: " .. tostring(decision.scope))
       end
-      -- cache space for captcha is different it's used to cache if the captcha has been solved
+
+      -- cache space for captcha is different; it's used to cache if the captcha has been solved
       if decision.type == "captcha" then
-        stream.cache:delete("captcha_" .. decision.value)
-      end
-      if key ~= nil then
-        local cache_value = stream.cache:get(key)
-        if cache_value ~= nil then
-          stream.cache:delete(key)
-          if deleted[decision.origin] == nil then
-            deleted[decision.origin] = 1
-          else
-            deleted[decision.origin] = deleted[decision.origin] + 1
+        if decision.id ~= nil then
+          stream.cache:delete("captcha_" .. decision.value .. "_" .. tostring(decision.id))
+        else
+          local _, cached_flags = stream.cache:get("captcha_" .. decision.value)
+          local cached_source = flag.GetFlags(cached_flags)
+          if cached_source ~= flag.APPSEC_SOURCE then
+            stream.cache:delete("captcha_" .. decision.value)
           end
         end
-        ngx.log(ngx.DEBUG, "Deleting '" .. key .. "'")
-      else
-        ngx.log(ngx.WARN, "[Crowdsec] Failed to parse decision value for cache lookup: " .. tostring(decision.value) .. " with scope: " .. tostring(decision.scope))
       end
     end
   end
@@ -278,22 +258,43 @@ function stream:stream_query_process(res, bouncing_on_type)
       end
       if bouncing_on_type == decision.type or bouncing_on_type == "all" then
         local ttl
-        ttl, err = parse_duration(decision.duration)
+        ttl, err = decision_utils.parse_duration(decision.duration)
         if err ~= nil then
-          ngx.log(ngx.ERR, "[Crowdsec] failed to parse ban duration '" .. decision.duration .. "' : " .. err)
+          ngx.log(ngx.ERR, "[Crowdsec] failed to parse ban duration '" .. tostring(decision.duration) .. "' : " .. err)
         end
-        local key, ip_type = utils.item_to_string(decision.value, decision.scope)
-        if key ~= nil and ip_type ~= nil then
-          local succ, err, forcible = self:set(key, decision.type .. "/" .. decision.origin .. "/" .. ip_type, ttl, 0) -- 0 means the it's a true remediation decision
-          ngx.log(ngx.DEBUG, "Adding '" .. key .. "' in cache for '" .. tostring(ttl) .. "' seconds " .. decision.type .. "/" .. decision.origin .. "/" .. ip_type) -- debug
-          if not succ then
-            ngx.log(ngx.ERR, "failed to add ".. decision.value .." : "..err)
+        if ttl > 0 then
+          local key, ip_type = utils.item_to_string(decision.value, decision.scope)
+          if key ~= nil and ip_type ~= nil then
+            local list = {}
+            local existing_val = self:get(key)
+            if existing_val ~= nil then
+              local existing_ttl = self:ttl(key)
+              if existing_ttl ~= nil then
+                list = decision_utils.decode_cache_value(existing_val, now, existing_ttl)
+              end
+            end
+            local new_entry = {
+              type = decision.type,
+              origin = decision.origin or "",
+              ip_type = ip_type,
+              id = decision.id,
+              expires_at = now + ttl,
+            }
+            local updated = decision_utils.add_decision(list, new_entry, now)
+            local encoded, new_ttl = decision_utils.encode_cache_value(updated, now)
+            if encoded ~= nil then
+              local succ, err, forcible = self:set(key, encoded, new_ttl, 0) -- 0 means it's a true remediation decision
+              ngx.log(ngx.DEBUG, "Adding '" .. key .. "' in cache for '" .. tostring(new_ttl) .. "' seconds " .. encoded) -- debug
+              if not succ then
+                ngx.log(ngx.ERR, "failed to add " .. decision.value .. " : " .. err)
+              end
+              if forcible then
+                ngx.log(ngx.ERR, "Lua shared dict (crowdsec cache) is full, please increase dict size in config")
+              end
+            end
+          else
+            ngx.log(ngx.WARN, "[Crowdsec] Failed to parse decision value: " .. tostring(decision.value) .. " with scope: " .. tostring(decision.scope) .. " - skipping decision")
           end
-          if forcible then
-            ngx.log(ngx.ERR, "Lua shared dict (crowdsec cache) is full, please increase dict size in config")
-          end
-        else
-          ngx.log(ngx.WARN, "[Crowdsec] Failed to parse decision value: " .. tostring(decision.value) .. " with scope: " .. tostring(decision.scope) .. " - skipping decision")
         end
       end
     end
