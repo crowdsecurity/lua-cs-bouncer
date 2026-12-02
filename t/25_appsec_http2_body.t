@@ -28,15 +28,6 @@ init_by_lua_block
         ngx.log(ngx.ALERT, "[Crowdsec] Initialisation done")
 }
 
-access_by_lua_block {
-        local cs = require "crowdsec"
-        -- Simulate an HTTP/2+ request without content-length (the body is chunked)
-        -- on a lua-nginx-module that is not 0.10.26.
-        ngx.req.http_version = function() return 2.0 end
-        ngx.config.ngx_lua_version = 10027
-        cs.Allow(ngx.var.remote_addr)
-}
-
 server {
     listen 8081;
 
@@ -69,6 +60,16 @@ location = /t {
     set_real_ip_from 127.0.0.1;
     real_ip_header   X-Forwarded-For;
     real_ip_recursive on;
+    # scoped to the location so the mock LAPI/appsec servers do not go
+    # through the bouncer themselves (the appsec would call itself in a loop)
+    access_by_lua_block {
+        local cs = require "crowdsec"
+        -- Simulate an HTTP/2+ request without content-length (the body is chunked)
+        -- on a lua-nginx-module that is not 0.10.26.
+        ngx.req.http_version = function() return 2.0 end
+        ngx.config.ngx_lua_version = 10027
+        cs.Allow(ngx.var.remote_addr)
+    }
     content_by_lua_block {
         ngx.say("Hello, world")
     }
@@ -113,15 +114,6 @@ init_by_lua_block
         ngx.log(ngx.ALERT, "[Crowdsec] Initialisation done")
 }
 
-access_by_lua_block {
-        local cs = require "crowdsec"
-        -- Simulate a HTTP/2+ gRPC request: its stream may never end, so the body
-        -- must be considered unreadable even if lua-nginx-module could read it.
-        ngx.req.http_version = function() return 2.0 end
-        ngx.config.ngx_lua_version = 10027
-        cs.Allow(ngx.var.remote_addr)
-}
-
 server {
     listen 8081;
 
@@ -151,6 +143,16 @@ location = /t {
     set_real_ip_from 127.0.0.1;
     real_ip_header   X-Forwarded-For;
     real_ip_recursive on;
+    # scoped to the location so the mock LAPI/appsec servers do not go
+    # through the bouncer themselves (the appsec would call itself in a loop)
+    access_by_lua_block {
+        local cs = require "crowdsec"
+        -- Simulate a HTTP/2+ gRPC request: its stream may never end, so the body
+        -- must be considered unreadable even if lua-nginx-module could read it.
+        ngx.req.http_version = function() return 2.0 end
+        ngx.config.ngx_lua_version = 10027
+        cs.Allow(ngx.var.remote_addr)
+    }
     content_by_lua_block {
         ngx.say("Hello, world")
     }
