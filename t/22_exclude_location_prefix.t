@@ -35,11 +35,6 @@ init_by_lua_block
         ngx.log(ngx.ALERT, "[Crowdsec] Initialisation done")
 }
 
-access_by_lua_block {
-        local cs = require "crowdsec"
-        cs.Allow(ngx.var.remote_addr)
-}
-
 server {
     listen 8081;
 
@@ -63,6 +58,12 @@ location /excluded {
     set_real_ip_from 127.0.0.1;
     real_ip_header   X-Forwarded-For;
     real_ip_recursive on;
+    # scoped to the location so the mock LAPI/appsec servers do not go
+    # through the bouncer themselves (the appsec would call itself in a loop)
+    access_by_lua_block {
+        local cs = require "crowdsec"
+        cs.Allow(ngx.var.remote_addr)
+    }
     content_by_lua_block {
         ngx.say("Hello, world")
     }
@@ -72,6 +73,12 @@ location = /t {
     set_real_ip_from 127.0.0.1;
     real_ip_header   X-Forwarded-For;
     real_ip_recursive on;
+    # scoped to the location so the mock LAPI/appsec servers do not go
+    # through the bouncer themselves (the appsec would call itself in a loop)
+    access_by_lua_block {
+        local cs = require "crowdsec"
+        cs.Allow(ngx.var.remote_addr)
+    }
     content_by_lua_block {
         ngx.say("Hello, world")
     }

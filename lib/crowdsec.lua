@@ -671,7 +671,7 @@ function csmod.AppSecCheck(ip)
   httpc:set_timeouts(runtime.conf["APPSEC_CONNECT_TIMEOUT"], runtime.conf["APPSEC_SEND_TIMEOUT"], runtime.conf["APPSEC_PROCESS_TIMEOUT"])
 
   local uri = ngx.var.request_uri
-  local headers = ngx.req.get_headers()
+  local headers = ngx.req.get_headers(0)
 
   -- overwrite headers with crowdsec appsec require headers
   headers[APPSEC_IP_HEADER] = ip
