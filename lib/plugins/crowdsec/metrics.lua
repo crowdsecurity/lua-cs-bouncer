@@ -61,7 +61,7 @@ end
 -- Add a metric key to the `metrics_all` list
 function metrics:add_to_metrics(key)
     local metrics_all = self.cache:get("metrics_all") or ""
-    if not metrics_all:find(key) then
+    if not metrics_all:find(key, 1, true) then
         metrics_all = metrics_all .. key .. ","
         local success, err, forcible = self.cache:set("metrics_all", metrics_all)
         if not success then
