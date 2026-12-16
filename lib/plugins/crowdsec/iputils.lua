@@ -173,15 +173,31 @@ ffi.cdef[[
 int inet_pton(int af, const char *src, void *dst);
 ]]
 
+-- AF_INET6 is not the same on every OS (Linux 10, FreeBSD 28, OpenBSD/NetBSD 24, macOS 30).
+-- Only an IPv6 address family can parse "::1", so use the first value that does.
+local AF_INET6
+do
+    local probe = ffi.new("union ip6_address")
+    for _, af in ipairs({10, 28, 24, 30}) do
+        if ffi.C.inet_pton(af, "::1", probe) == 1 then
+            AF_INET6 = af
+            break
+        end
+    end
+end
+
 --- Parse a string to an IPv6 address
 --- @param ip address in string format
 --- @return address in ip6_address format or nil if invalid address
 function parseIP6Address(ip)
     ip = tostring(ip)
-    local LINUX_AF_INET6 = 10 --preprocessor constant of Linux
+    if AF_INET6 == nil then
+        return nil
+    end
     local tmp_addr = ffi.new("union ip6_address")
-    local res = ffi.C.inet_pton(LINUX_AF_INET6, ip, tmp_addr)
-    if res == 0 then
+    -- inet_pton returns 1 on success, 0 for an invalid address and -1 for an unsupported family
+    local res = ffi.C.inet_pton(AF_INET6, ip, tmp_addr)
+    if res ~= 1 then
         return nil
     end
 
