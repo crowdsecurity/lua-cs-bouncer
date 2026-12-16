@@ -895,6 +895,11 @@ function csmod.Allow(ip)
       ngx.log(ngx.ERR, "AppSec check: " .. err)
     end
     if appsecOk == false then
+      if ok then
+        -- a request blocked by a decision is already counted when the decision is looked up
+        local _, is_ipv4 = iputils.parseIPAddress(ip)
+        metrics:increment("dropped", 1, {ip_type=is_ipv4 and "ipv4" or "ipv6", origin="appsec"})
+      end
       ok = false
       remediationSource = flag.APPSEC_SOURCE
       remediation = appsecRemediation
