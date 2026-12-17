@@ -76,11 +76,12 @@ function M.New(siteKey, secretKey, TemplateFilePath, captcha_provider, ret_code)
     return nil
 end
 
-function M.apply()
+function M.apply(context)
     ngx.header.content_type = "text/html"
     ngx.header.cache_control = "no-cache"
     ngx.status = M.ret_code
-    ngx.say(M.Template)
+    local view = template.compile(M.Template, template.request_vars(M.ret_code, context), true)
+    ngx.say(view)
     ngx.exit(M.ret_code)
 end
 

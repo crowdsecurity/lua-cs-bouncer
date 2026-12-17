@@ -13,6 +13,7 @@ local url = require "plugins.crowdsec.url"
 local metrics = require "plugins.crowdsec.metrics"
 local live = require "plugins.crowdsec.live"
 local stream = require "plugins.crowdsec.stream"
+local decision_utils = require "plugins.crowdsec.decisions"
 local bit
 
 if _VERSION == "Lua 5.1" then bit = require "bit" else bit = require "bit32" end
@@ -141,7 +142,7 @@ function csmod.init(configFile, userAgent)
   end
 
 
-  local err = ban.new(runtime.conf["BAN_TEMPLATE_PATH"], runtime.conf["REDIRECT_LOCATION"], runtime.conf["RET_CODE"])
+  local err = ban.new(runtime.conf["BAN_TEMPLATE_PATH"], runtime.conf["REDIRECT_LOCATION"], runtime.conf["RET_CODE"], runtime.conf["APPSEC_TEMPLATE_PATH"])
   if err ~= nil then
     ngx.log(ngx.ERR, "error loading ban plugins: " .. err)
   end
@@ -533,20 +534,24 @@ end
 --- Allow the IP
 --- @param ip the IP to check
 --- @return boolean: true if the IP is allowed, false otherwise
---- @return string: the remediation to apply
---- @return string: the error message if any
+--- @return string|nil: the remediation to apply
+--- @return string|nil: the error message if any
+--- @return number|nil: the id of the winning decision if any
+--- @return number|nil: remaining TTL in seconds if any
+--- @return string|nil: the origin of the winning decision if any
+--- @return string|nil: the scenario of the winning decision if any
 function csmod.allowIp(ip)
   if runtime.conf == nil then
-    return true, nil, "Configuration is bad, cannot run properly"
+    return true, nil, "Configuration is bad, cannot run properly", nil
   end
 
   if runtime.conf["API_URL"] == "" then
-    return true, nil, nil
+    return true, nil, nil, nil
   end
 
   local key, ip_version = utils.item_to_string(ip, "ip")
   if key == nil then
-    return true, nil, "Check failed '" .. ip .. "' has no valid IP address"
+    return true, nil, "Check failed '" .. ip .. "' has no valid IP address", nil
   end
   local key_parts = {}
   for i in key.gmatch(key, "([^_]+)") do
@@ -555,68 +560,90 @@ function csmod.allowIp(ip)
 
   metrics:increment("processed", 1,  {ip_type=ip_version})
 
+  local now = ngx.now()
   local key_type = key_parts[1]
   if key_type == "normal" then
     local decision_string, flag_id = runtime.cache:get("decision_cache/" .. key)
     ngx.log(ngx.DEBUG, "[CACHE] Looking for '" .. key .. "' in cache")
-    local  t = utils.split_on_delimiter(decision_string,"/")
-    if t == nil then
-      return true, nil, "Failed to split decision string"
+    if decision_string ~= nil then
+      if decision_string == "none" or flag_id == 1 then
+        return true, nil, nil, nil
+      end
+      local best = decision_utils.get_best_from_cache_value(decision_string, now)
+      if best == nil then
+        return true, nil, "Failed to parse decision string", nil
+      end
+      ngx.log(ngx.DEBUG, "'" .. key .. "' is in cache")
+      if best.origin ~= nil and best.origin ~= "" then
+        metrics:increment("dropped", 1, {ip_type=ip_version, origin=best.origin})
+      end
+      return flag_id == 1, best.type or "", nil, best.id, nil, best.origin, best.scenario
     end
-    ngx.log(ngx.DEBUG, "'" .. key .. "' is in cache")
+  else
+    local ip_network_address = key_parts[3]
+    local netmasks = iputils.netmasks_by_key_type[key_type]
+    local best = nil
+    local best_remaining_ttl = nil
+    local has_none = false
+    for _, netmask in ipairs(netmasks) do
+      local item
+      if key_type == "ipv4" then
+        item = key_type .. "_" .. netmask .. "_" .. iputils.ipv4_band(ip_network_address, netmask)
+      end
+      if key_type == "ipv6" then
+        item = key_type .. "_" .. table.concat(netmask, ":") .. "_" .. iputils.ipv6_band(ip_network_address, netmask)
+      end
+      local decision_string, flag_id = runtime.cache:get("decision_cache/" .. item)
+      ngx.log(ngx.DEBUG, "[CACHE] Looking for '" .. key .. "' in cache")
+      if decision_string ~= nil then -- we have it in cache
+        if decision_string == "none" or flag_id == 1 then
+          ngx.log(ngx.DEBUG, "[CACHE]'" .. key .. "' is in cache with value'" .. decision_string .. "'")
+          has_none = true
+        else
+          ngx.log(ngx.DEBUG, "'" .. key .. "' is in cache with value'" .. decision_string .. "'")
+          local candidate = decision_utils.get_best_from_cache_value(decision_string, now)
+          if candidate ~= nil then
+            if decision_utils.is_higher_precedence(candidate, best) then
+              best = candidate
+              if candidate.expires_at ~= nil and candidate.expires_at > 0 then
+                best_remaining_ttl = math.max(0, candidate.expires_at - now)
+              elseif flag_id ~= nil and flag_id > 1 then
+                best_remaining_ttl = math.max(0, flag_id - now)
+              else
+                local rem = runtime.cache:ttl("decision_cache/" .. item)
+                if rem ~= nil and rem > 0 then
+                  best_remaining_ttl = rem
+                else
+                  best_remaining_ttl = nil
+                end
+              end
+            end
+            if best.type == "ban" then
+              break
+            end
+          end
+        end
+      end
+    end
 
-    local remediation = ""
-    if t[2] ~= nil then
-      metrics:increment("dropped" ,1, {ip_type=ip_version, origin=t[2]})
-    end
-    if t[1] ~= nil then
-      remediation = t[1]
-    end
-    return flag_id == 1, remediation, nil
-  end
-
-  local ip_network_address = key_parts[3]
-  local netmasks = iputils.netmasks_by_key_type[key_type]
-  for i, netmask in pairs(netmasks) do
-    local item
-    if key_type == "ipv4" then
-      item = key_type.."_"..netmask.."_"..iputils.ipv4_band(ip_network_address, netmask)
-    end
-    if key_type == "ipv6" then
-      item = key_type.."_"..table.concat(netmask, ":").."_"..iputils.ipv6_band(ip_network_address, netmask)
-    end
-    local decision_string, flag_id = runtime.cache:get("decision_cache/" .. item)
-    ngx.log(ngx.DEBUG, "[CACHE] Looking for '" .. key .. "' in cache")
-    if decision_string ~= nil then -- we have it in cache
-      if decision_string == "none" then
-        ngx.log(ngx.DEBUG, "[CACHE]'" .. key .. "' is in cache with value'" .. decision_string .. "'")
-        return true, nil, nil
+    if best ~= nil then
+      if best.origin ~= nil and best.origin ~= "" then
+        ngx.log(ngx.DEBUG, "'" .. "ipversion: " .. ip_version .. " origin: " .. best.origin .. "' is counted")
+        metrics:increment("dropped", 1, {ip_type=ip_version, origin=best.origin})
       end
-      ngx.log(ngx.DEBUG, "'" .. key .. "' is in cache with value'" .. decision_string .. "'")
-      local  t = utils.split_on_delimiter(decision_string,"/")
-      if t == nil then
-        return true, nil, "Failed to split decision string"
-      end
-      local remediation = ""
-      if t[2] ~= nil then
-        ngx.log(ngx.DEBUG, "'" .. "ipversion: " .. ip_version .. " origin: " .. t[2] .. "' is counted")
-        metrics:increment("dropped", 1, {ip_type=ip_version, origin=t[2]}) -- origin: at this point we are pretty sure there's one
-        -- and that the decision is a blocking
-      end
-      if t[1] ~= nil then
-        remediation = t[1] -- remediation
-      end
-      -- flag_id is 1 if the decision is a not blocking one
-      return flag_id == 1, remediation, nil
+      return false, best.type or "", nil, best.id, best_remaining_ttl, best.origin, best.scenario
+    end
+    if has_none then
+      return true, nil, nil, nil, nil, nil, nil
     end
   end
 
   -- if live mode, query lapi
   if runtime.conf["MODE"] == "live" then
     ngx.log(ngx.DEBUG, "live mode")
-    local ok, remediation, origin, err
+    local ok, remediation, origin, err, decision_id, remaining_ttl, scenario
     if runtime.conf["USE_TLS_AUTH"] then
-      ok, remediation, origin, err = live:live_query_tls(
+      ok, remediation, origin, err, decision_id, remaining_ttl, scenario = live:live_query_tls(
         ip,
         runtime.conf["API_URL"],
         runtime.conf["REQUEST_TIMEOUT"],
@@ -630,7 +657,7 @@ function csmod.allowIp(ip)
         runtime.conf["SCENARIOS_NOT_CONTAINING"]
       )
     else
-      ok, remediation, origin, err = live:live_query_api(
+      ok, remediation, origin, err, decision_id, remaining_ttl, scenario = live:live_query_api(
         ip,
         runtime.conf["API_URL"],
         runtime.conf["REQUEST_TIMEOUT"],
@@ -656,9 +683,9 @@ function csmod.allowIp(ip)
     if remediation ~= nil and remediation == "ban" then
       metrics:increment("dropped", 1, {ip_type=ip_version, origin=origin} )
     end
-    return ok, remediation, err
+    return ok, remediation, err, decision_id, remaining_ttl, origin, scenario
   end
-  return true, nil, nil
+  return true, nil, nil, nil, nil, nil, nil
 end
 
 --- @return boolean: true if the IP did not trigger any WAF rule, false otherwise
@@ -763,6 +790,13 @@ function csmod.AppSecCheck(ip)
 
 end
 
+local function captcha_cache_key(ip, source, decision_id)
+  if source == flag.BOUNCER_SOURCE and decision_id ~= nil then
+    return "captcha_" .. ip .. "_" .. tostring(decision_id)
+  end
+  return "captcha_" .. ip
+end
+
 --- return if the IP is allowed or not
 -- return if the IP is allowed, false otherwise
 -- the function is called from nginx access_by_lua_block
@@ -771,6 +805,10 @@ function csmod.Allow(ip)
   local remediationSource = flag.BOUNCER_SOURCE
   local ret_code = nil
   local remediation = ""
+  local decision_id = nil
+  local remaining_ttl = nil
+  local decision_origin = nil
+  local decision_scenario = nil
   local appsec_response = nil
   local ok = true
   local err = ""
@@ -802,12 +840,12 @@ function csmod.Allow(ip)
       ngx.exit(ngx.DECLINED)
     end
 
-    ok, remediation, err = csmod.allowIp(ip)
+    ok, remediation, err, decision_id, remaining_ttl, decision_origin, decision_scenario = csmod.allowIp(ip)
     if err ~= nil then
       ngx.log(ngx.ERR, "[Crowdsec] bouncer error: " .. err)
     end
 
-    -- if the ip is now allowed, try to delete its captcha state in cache.
+    -- if the ip is now allowed, try to delete its legacy/id-less captcha state in cache.
     -- only a state created for a LAPI decision is dropped here: an appsec captcha
     -- does not depend on the IP having a decision, so deleting it would destroy the
     -- pending verification (or the validated grace period) on every single request
@@ -823,16 +861,72 @@ function csmod.Allow(ip)
 
   local captcha_ok = runtime.cache:get("captcha_ok")
 
-  -- if captcha can be used (configuration is valid), we check whether this request is
-  -- the submission of a captcha we are waiting for. this is done before querying the
-  -- appsec: the form is posted back to the URI that triggered the captcha, so letting
-  -- the appsec judge it again would just return the same remediation and we would
-  -- never get a chance to validate the answer.
-  if captcha_ok then
-    local previous_uri, flags = ngx.shared.crowdsec_cache:get("captcha_" .. ip)
-    local source, state_id, err = flag.GetFlags(flags)
+  -- resolve fallback for LAPI remediation so we know whether LAPI is enforcing a ban
+  -- before deciding whether to accept a pending captcha submission.
+  local effective_lapi_remediation = remediation
+  if not ok and runtime.fallback ~= "" then
+    if effective_lapi_remediation == "captcha" and captcha_ok == false then
+      effective_lapi_remediation = runtime.fallback
+    end
+    if effective_lapi_remediation ~= "captcha" and effective_lapi_remediation ~= "ban" and effective_lapi_remediation ~= "challenge" then
+      effective_lapi_remediation = runtime.fallback
+    end
+  end
 
-    if previous_uri ~= nil and state_id == flag.VERIFY_STATE then
+  -- check whether an active LAPI captcha decision has already been solved by this IP.
+  -- if so, LAPI is allowing the request through, so AppSec must still inspect it
+  -- (even when ALWAYS_SEND_TO_APPSEC is false) and any pending AppSec captcha
+  -- submission must be verified.
+  local lapi_captcha_validated = false
+  if not ok and effective_lapi_remediation == "captcha" and captcha_ok then
+    local bouncer_key = captcha_cache_key(ip, flag.BOUNCER_SOURCE, decision_id)
+    local b_uri, b_flags = ngx.shared.crowdsec_cache:get(bouncer_key)
+    local b_source, b_state = flag.GetFlags(b_flags)
+    if b_uri ~= nil and b_state == flag.VALIDATED_STATE and b_source == flag.BOUNCER_SOURCE then
+      lapi_captcha_validated = true
+    end
+  end
+
+  -- if captcha can be used (configuration is valid) and LAPI is not banning the IP,
+  -- we check whether this request is the submission of a captcha we are waiting for.
+  -- this is done before querying the appsec: the form is posted back to the URI that
+  -- triggered the captcha, so letting the appsec judge it again would just return the
+  -- same remediation and we would never get a chance to validate the answer.
+  if captcha_ok and (ok == true or effective_lapi_remediation == "captcha") then
+    local verify_key = nil
+    local previous_uri, source, state_id
+
+    if not ok and effective_lapi_remediation == "captcha" then
+      local bouncer_key = captcha_cache_key(ip, flag.BOUNCER_SOURCE, decision_id)
+      local b_uri, b_flags = ngx.shared.crowdsec_cache:get(bouncer_key)
+      local b_source, b_state = flag.GetFlags(b_flags)
+      if b_uri ~= nil and b_state == flag.VERIFY_STATE and b_source == flag.BOUNCER_SOURCE then
+        verify_key = bouncer_key
+        previous_uri = b_uri
+        source = b_source
+        state_id = b_state
+      elseif bouncer_key ~= "captcha_" .. ip and is_appsec_enabled() and (lapi_captcha_validated or is_always_send_to_appsec()) then
+        local a_uri, a_flags = ngx.shared.crowdsec_cache:get("captcha_" .. ip)
+        local a_source, a_state = flag.GetFlags(a_flags)
+        if a_uri ~= nil and a_state == flag.VERIFY_STATE and a_source == flag.APPSEC_SOURCE then
+          verify_key = "captcha_" .. ip
+          previous_uri = a_uri
+          source = a_source
+          state_id = a_state
+        end
+      end
+    else
+      local a_uri, a_flags = ngx.shared.crowdsec_cache:get("captcha_" .. ip)
+      local a_source, a_state = flag.GetFlags(a_flags)
+      if a_uri ~= nil and a_state == flag.VERIFY_STATE then
+        verify_key = "captcha_" .. ip
+        previous_uri = a_uri
+        source = a_source
+        state_id = a_state
+      end
+    end
+
+    if verify_key ~= nil and previous_uri ~= nil and state_id == flag.VERIFY_STATE then
       -- when the body can't be read (see can_read_body), fall through to re-serve the captcha.
       -- this is fine for browsers reloading the captcha page (HTTP/2 GET without content-length):
       -- genuine captcha form submissions are POSTs with content-length set.
@@ -861,7 +955,7 @@ function csmod.Allow(ip)
             -- redirect below would hit the very rule that asked for the captcha and we
             -- would serve it again, forever.
             local succ, err, forcible = ngx.shared.crowdsec_cache:set(
-              "captcha_" .. ip,
+              verify_key,
               previous_uri,
               runtime.conf["CAPTCHA_EXPIRATION"],
               bit.bor(flag.VALIDATED_STATE, source)
@@ -886,20 +980,24 @@ function csmod.Allow(ip)
     end
   end
 
-  -- check with appSec if the remediation component doesn't have decisions for the IP
+  -- check with appSec if the remediation component is allowing the IP through
+  -- (no LAPI decision, or its LAPI captcha has already been solved)
   -- OR
-  -- that user configured the remediation component to always check on the appSec (even if there is a decision for the IP)
-  if is_appsec_enabled() and (ok == true or is_always_send_to_appsec())  then
+  -- the user configured the remediation component to always check on the appSec
+  if is_appsec_enabled() and (ok == true or lapi_captcha_validated or is_always_send_to_appsec())  then
     local appsecOk, appsecRemediation, status_code, appsec_resp, err = csmod.AppSecCheck(ip)
     if err ~= nil then
       ngx.log(ngx.ERR, "AppSec check: " .. err)
     end
     if appsecOk == false then
-      ok = false
-      remediationSource = flag.APPSEC_SOURCE
-      remediation = appsecRemediation
-      ret_code = status_code
-      appsec_response = appsec_resp
+      -- Do not downgrade a higher-precedence LAPI decision (e.g. ban) with a weaker AppSec remediation
+      if ok == true or decision_utils.remediation_priority(appsecRemediation) >= decision_utils.remediation_priority(effective_lapi_remediation) then
+        ok = false
+        remediationSource = flag.APPSEC_SOURCE
+        remediation = appsecRemediation
+        ret_code = status_code
+        appsec_response = appsec_resp
+      end
     end
   end
 
@@ -916,9 +1014,17 @@ function csmod.Allow(ip)
   end
 
   if not ok then
+      local template_ctx = {
+        remote_addr = ip,
+        remediation_source = flag.Flags[remediationSource] or "",
+        decision_id = remediationSource == flag.BOUNCER_SOURCE and decision_id or nil,
+        remaining_ttl = remediationSource == flag.BOUNCER_SOURCE and remaining_ttl or nil,
+        decision_origin = remediationSource == flag.BOUNCER_SOURCE and decision_origin or nil,
+        decision_scenario = remediationSource == flag.BOUNCER_SOURCE and decision_scenario or nil,
+      }
       if remediation == "ban" then
         ngx.log(ngx.ALERT, "[Crowdsec] denied '" .. ip .. "' with '"..remediation.."' (by " .. flag.Flags[remediationSource] .. ")")
-        ban.apply(ret_code)
+        ban.apply(ret_code, template_ctx)
         return
       end
       if remediation == "challenge" then
@@ -928,18 +1034,19 @@ function csmod.Allow(ip)
           return
         else
           ngx.log(ngx.ERR, "[Crowdsec] challenge remediation for '" .. ip .. "' but no response data, falling back to ban")
-          ban.apply(ret_code)
+          ban.apply(ret_code, template_ctx)
           return
         end
       end
       -- if the remediation is a captcha and captcha is well configured
       if remediation == "captcha" and captcha_ok and ngx.var.uri ~= "/favicon.ico" then
-          local previous_uri, flags = ngx.shared.crowdsec_cache:get("captcha_"..ip)
+          local ckey = captcha_cache_key(ip, remediationSource, decision_id)
+          local previous_uri, flags = ngx.shared.crowdsec_cache:get(ckey)
           local source, state_id, err = flag.GetFlags(flags)
           -- we check if the IP is already in cache for captcha and not yet validated.
           -- a captcha solved for a LAPI decision does not grant a free pass on the appsec
-          -- (and the other way around), so a validated state only counts for the source
-          -- that asked for it.
+          -- (and the other way around), and each LAPI captcha decision is tracked by its
+          -- own decision id so a new captcha decision requires a new verification.
           if previous_uri == nil or state_id ~= flag.VALIDATED_STATE or source ~= remediationSource then
               local uri = ngx.var.uri
               -- in case its not a GET request, we prefer to fallback on referer
@@ -951,7 +1058,7 @@ function csmod.Allow(ip)
                   end
                 end
               end
-              local succ, err, forcible = ngx.shared.crowdsec_cache:set("captcha_"..ip, uri , 60, bit.bor(flag.VERIFY_STATE, remediationSource))
+              local succ, err, forcible = ngx.shared.crowdsec_cache:set(ckey, uri, 60, bit.bor(flag.VERIFY_STATE, remediationSource))
               if not succ then
                 ngx.log(ngx.ERR, "failed to add key about captcha for ip '" .. ip .. "' in cache: "..err)
               end
@@ -959,7 +1066,7 @@ function csmod.Allow(ip)
                 ngx.log(ngx.ERR, "Lua shared dict (crowdsec cache) is full, please increase dict size in config")
               end
               ngx.log(ngx.ALERT, "[Crowdsec] denied '" .. ip .. "' with '"..remediation.."'")
-              captcha.apply()
+              captcha.apply(template_ctx)
               return
           end
       end
