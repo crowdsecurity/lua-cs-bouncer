@@ -18,12 +18,14 @@
             <h1 class="text-xl md:text-2xl lg:text-3xl xl:text-4xl"> CrowdSec Access Forbidden</h1>
             <p class="lg:text-xl md:text-lg"> You are unable to visit <code>{{host}}</code>.</p>
             <div class="ip-info text-sm">
-              Your IP <b><code>{{remote_addr}}</code></b> is blocked for security reasons. If you believe this is an error, please <a href="https://app.crowdsec.net/cti/{{remote_addr}}" id="ctiLink" target="_blank" rel="noopener noreferrer" style="text-decoration: underline;">check the CrowdSec CTI</a> for more information. If you still believe this is an error, please <a href="mailto:servicedesk@example.com?subject=CrowdSec%20Access%20Forbidden%20({{remote_addr}})&body=Dear%20Servicedesk%2C%0A%0AI%20am%20unable%20to%20visit%20{{host}}%20due%20to%20the%20following%20error%3A%0A%22CrowdSec%20Access%20Forbidden%22%20(HTTP%20{{status_code}})%0A%0AIP%20Address%3A%20{{remote_addr}}%0AHost%3A%20{{host}}%0ATimestamp%3A%20{{timestamp}}%0ARequest%20ID%3A%20{{request_id}}%0ASource%3A%20{{remediation_source}}%0ADecision%20ID%3A%20{{decision_id}}%0A%0AI%20have%20checked%20the%20information%20provided%20by%20CrowdSec%20here%3A%0Ahttps%3A%2F%2Fapp.crowdsec.net%2Fcti%2F{{remote_addr}}%0A%0AKind%20regards%0A" style="text-decoration: underline;">contact the Servicedesk</a> and include the information below.
+              Your IP <b><code>{{remote_addr}}</code></b> is blocked for security reasons. If you believe this is an error, please <a href="https://app.crowdsec.net/cti/{{remote_addr}}" id="ctiLink" target="_blank" rel="noopener noreferrer" style="text-decoration: underline;">check the CrowdSec CTI</a> for more information. If you still believe this is an error, please <a href="mailto:servicedesk@example.com?subject=CrowdSec%20Access%20Forbidden%20({{remote_addr}})&body=Dear%20Servicedesk%2C%0A%0AI%20am%20unable%20to%20visit%20{{host}}%20due%20to%20the%20following%20error%3A%0A%22CrowdSec%20Access%20Forbidden%22%20(HTTP%20{{status_code}})%0A%0AIP%20Address%3A%20{{remote_addr}}%0AHost%3A%20{{host}}%0ATimestamp%3A%20{{timestamp}}%0ARequest%20ID%3A%20{{request_id}}%0ASource%3A%20{{remediation_source}}%0ADecision%20ID%3A%20{{decision_id}}%0AOrigin%3A%20{{decision_origin}}%0AScenario%3A%20{{decision_scenario}}%0A%0AI%20have%20checked%20the%20information%20provided%20by%20CrowdSec%20here%3A%0Ahttps%3A%2F%2Fapp.crowdsec.net%2Fcti%2F{{remote_addr}}%0A%0AKind%20regards%0A" style="text-decoration: underline;">contact the Servicedesk</a> and include the information below.
             </div>
             <div class="text-sm" style="opacity: 0.8; line-height: 1.6;">
               <span id="remaining-time-wrap">Ban expires in: <b><code>{{remaining_time}}</code></b> &middot; </span>
               <span>Time: <code>{{timestamp}}</code></span><br>
               <span>Request ID: <code>{{request_id}}</code></span><br>
+              <span id="decision-origin-wrap">Origin: <code>{{decision_origin}}</code><br></span>
+              <span id="decision-scenario-wrap">Scenario: <code>{{decision_scenario}}</code><br></span>
               <span>HTTP <code>{{status_code}}</code></span> &middot;
               <span>Source: <code>{{remediation_source}}</code></span>
               <span id="decision-id-wrap"> &middot; Decision ID: <code>{{decision_id}}</code></span>
@@ -81,7 +83,7 @@
         const svg = Array.from(document.querySelectorAll('svg'));
         const button = document.querySelector('.dark-mode-toggle');
         window.onload = () => {
-          ['decision-id-wrap', 'remaining-time-wrap'].forEach(id => {
+          ['decision-id-wrap', 'remaining-time-wrap', 'decision-origin-wrap', 'decision-scenario-wrap'].forEach(id => {
             const el = document.getElementById(id);
             if (el && !el.querySelector('code').textContent.trim()) {
               el.style.display = 'none';

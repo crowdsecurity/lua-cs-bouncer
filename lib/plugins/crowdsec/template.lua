@@ -84,7 +84,7 @@ end
 
 --- Build per-request template variables for ban and captcha HTML templates.
 --- @param status number|string HTTP status code being returned
---- @param context table|nil optional { remote_addr, remediation_source, decision_id, remaining_ttl }
+--- @param context table|nil optional { remote_addr, remediation_source, decision_id, remaining_ttl, decision_origin, decision_scenario }
 --- @return table
 function template.request_vars(status, context)
   local ctx = context or {}
@@ -104,6 +104,8 @@ function template.request_vars(status, context)
     remediation_source = ctx.remediation_source or "",
     decision_id = ctx.decision_id ~= nil and tostring(ctx.decision_id) or "",
     remaining_time = template.format_duration(ctx.remaining_ttl),
+    decision_origin = ctx.decision_origin or "",
+    decision_scenario = ctx.decision_scenario or "",
   }
 end
 

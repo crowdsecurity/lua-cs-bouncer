@@ -153,13 +153,13 @@ DEBUG CACHE:decision_cache/ipv4_4294967295_16843010:none
 DEBUG CACHE:captcha_ok:false
 DEBUG CACHE:metrics_first_run:false
 DEBUG CACHE:metrics_processed/ip_type=ipv4&:2
-DEBUG CACHE:decision_cache/ipv4_4294967295_16843009:["ban","CAPI","ipv4",4091593]
+DEBUG CACHE:decision_cache/ipv4_4294967295_16843009:["ban","CAPI","ipv4",4091593,"crowdsecurity\/vpatch-CVE-2024-4577"]
 DEBUG CACHE:metrics_dropped/ip_type=ipv4&origin=CAPI&:1
 DEBUG CACHE:metrics_all:processed/ip_type=ipv4&,dropped/ip_type=ipv4&origin=CAPI&,
 DEBUG CACHE:captcha_ok:false
 DEBUG CACHE:metrics_first_run:false
 DEBUG CACHE:metrics_processed/ip_type=ipv4&:3
-DEBUG CACHE:decision_cache/ipv4_4294967295_16843009:["ban","CAPI","ipv4",4091593]
+DEBUG CACHE:decision_cache/ipv4_4294967295_16843009:["ban","CAPI","ipv4",4091593,"crowdsecurity\/vpatch-CVE-2024-4577"]
 DEBUG CACHE:metrics_dropped/ip_type=ipv4&origin=CAPI&:2
 DEBUG CACHE:metrics_all:processed/ip_type=ipv4&,dropped/ip_type=ipv4&origin=CAPI&,
 DEBUG CACHE:captcha_ok:false

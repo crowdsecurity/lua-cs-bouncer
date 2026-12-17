@@ -101,6 +101,8 @@ end
 -- @return string: the origin of the decision
 -- @return string: the error message if any
 -- @return number|nil: the id of the winning decision
+-- @return number|nil: remaining TTL in seconds
+-- @return string|nil: the scenario of the winning decision
 function live:live_query_process(res, ip, cache_expiration, bouncing_on_type, link)
   local status = res.status
   local body = res.body
@@ -123,8 +125,9 @@ function live:live_query_process(res, ip, cache_expiration, bouncing_on_type, li
   for _, decision in ipairs(decoded) do
     if type(decision) == "table" and (bouncing_on_type == decision.type or bouncing_on_type == "all") then
       local origin = decision.origin or ""
-      if origin == "lists" and decision.scenario ~= nil then
-        origin = "lists:" .. decision.scenario
+      local scenario = type(decision.scenario) == "string" and decision.scenario ~= "" and decision.scenario or nil
+      if origin == "lists" and scenario ~= nil then
+        origin = "lists:" .. scenario
       end
       local key, ip_type = utils.item_to_string(decision.value, decision.scope)
       if key == nil then
@@ -143,6 +146,7 @@ function live:live_query_process(res, ip, cache_expiration, bouncing_on_type, li
           ip_type = ip_type,
           id = decision.id,
           expires_at = duration_ttl,
+          scenario = scenario,
           key = key,
           value = decision.value,
         }
@@ -175,7 +179,7 @@ function live:live_query_process(res, ip, cache_expiration, bouncing_on_type, li
     ngx.log(ngx.ERR, "Lua shared dict (crowdsec cache) is full, please increase dict size in config")
   end
 
-  return false, best.type, best.origin, nil, best.id, best.expires_at
+  return false, best.type, best.origin, nil, best.id, best.expires_at, best.scenario
 end
 
 return live

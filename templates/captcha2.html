@@ -27,6 +27,8 @@
           <span id="remaining-time-wrap">Challenge expires in: <b><code>{{remaining_time}}</code></b> &middot; </span>
           <span>Time: <code>{{timestamp}}</code></span><br>
           <span>Request ID: <code>{{request_id}}</code></span><br>
+          <span id="decision-origin-wrap">Origin: <code>{{decision_origin}}</code><br></span>
+          <span id="decision-scenario-wrap">Scenario: <code>{{decision_scenario}}</code><br></span>
           <span>HTTP <code>{{status_code}}</code></span> &middot;
           <span>Source: <code>{{remediation_source}}</code></span>
           <span id="decision-id-wrap"> &middot; Decision ID: <code>{{decision_id}}</code></span>
@@ -84,7 +86,7 @@
     const svg = Array.from(document.querySelectorAll('svg'));
     const button = document.querySelector('.dark-mode-toggle');
     window.onload = () => {
-      ['decision-id-wrap', 'remaining-time-wrap'].forEach(id => {
+      ['decision-id-wrap', 'remaining-time-wrap', 'decision-origin-wrap', 'decision-scenario-wrap'].forEach(id => {
         const el = document.getElementById(id);
         if (el && !el.querySelector('code').textContent.trim()) {
           el.style.display = 'none';

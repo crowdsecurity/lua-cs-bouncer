@@ -204,7 +204,7 @@ function stream:stream_query_process(res, bouncing_on_type)
   -- process deleted decisions
   if type(decisions.deleted) == "table" then
     for _, decision in pairs(decisions.deleted) do
-      if decision.origin == "lists" and decision.scenario ~= nil then
+      if decision.origin == "lists" and type(decision.scenario) == "string" and decision.scenario ~= "" then
         decision.origin = "lists:" .. decision.scenario
       end
 
@@ -253,8 +253,9 @@ function stream:stream_query_process(res, bouncing_on_type)
   -- process new decisions
   if type(decisions.new) == "table" then
     for _, decision in pairs(decisions.new) do
-      if decision.origin == "lists" and decision.scenario ~= nil then
-        decision.origin = "lists:" .. decision.scenario
+      local scenario = type(decision.scenario) == "string" and decision.scenario ~= "" and decision.scenario or nil
+      if decision.origin == "lists" and scenario ~= nil then
+        decision.origin = "lists:" .. scenario
       end
       if bouncing_on_type == decision.type or bouncing_on_type == "all" then
         local ttl
@@ -279,6 +280,7 @@ function stream:stream_query_process(res, bouncing_on_type)
               ip_type = ip_type,
               id = decision.id,
               expires_at = now + ttl,
+              scenario = scenario,
             }
             local updated = decision_utils.add_decision(list, new_entry, now)
             local encoded, new_ttl = decision_utils.encode_cache_value(updated, now)

@@ -141,18 +141,56 @@ function M.pick_best(list, now)
   return best
 end
 
---- Encode a single decision into a deterministic JSON array:
----   [type, origin, ip_type] or [type, origin, ip_type, id]
-function M.encode_single(decision)
-  if decision.id ~= nil then
-    return cjson.encode({decision.type, decision.origin or "", decision.ip_type or "", decision.id})
+local function normalize_scenario(scenario)
+  if type(scenario) == "string" and scenario ~= "" then
+    return scenario
   end
-  return cjson.encode({decision.type, decision.origin or "", decision.ip_type or ""})
+  return nil
+end
+
+local function derive_scenario(origin, scenario)
+  local norm = normalize_scenario(scenario)
+  if norm ~= nil then
+    return norm
+  end
+  if type(origin) == "string" and origin:sub(1, 6) == "lists:" and #origin > 6 then
+    return origin:sub(7)
+  end
+  return nil
+end
+
+local function needs_stored_scenario(origin, scenario)
+  local norm = normalize_scenario(scenario)
+  if norm == nil then
+    return nil
+  end
+  if origin == ("lists:" .. norm) then
+    return nil
+  end
+  return norm
+end
+
+--- Encode a single decision into a deterministic JSON array:
+---   [type, origin, ip_type], [type, origin, ip_type, id], or [type, origin, ip_type, id_or_null, scenario]
+function M.encode_single(decision)
+  local origin = decision.origin or ""
+  local stored_scenario = needs_stored_scenario(origin, decision.scenario)
+  if stored_scenario ~= nil then
+    local id_val = decision.id
+    if id_val == nil then
+      id_val = cjson.null
+    end
+    return cjson.encode({decision.type, origin, decision.ip_type or "", id_val, stored_scenario})
+  end
+  if decision.id ~= nil then
+    return cjson.encode({decision.type, origin, decision.ip_type or "", decision.id})
+  end
+  return cjson.encode({decision.type, origin, decision.ip_type or ""})
 end
 
 --- Encode a list of decisions for shared-dict storage and compute the dict exptime.
---- Single active decision: [type, origin, ip_type, id?] (TTL carried by the dict key itself).
---- Multiple active decisions: [[type, origin, ip_type, id_or_null, expires_at], ...]
+--- Single active decision: [type, origin, ip_type, id?, scenario?] (TTL carried by the dict key itself).
+--- Multiple active decisions: [[type, origin, ip_type, id_or_null, expires_at, scenario?], ...]
 ---   sorted by precedence descending, with dict TTL = max remaining expiration.
 --- @param list table list of decision tables
 --- @param now number current timestamp in seconds
@@ -194,11 +232,17 @@ function M.encode_cache_value(list, now)
 
   local arr = {}
   for _, d in ipairs(active) do
+    local origin = d.origin or ""
     local id_val = d.id
     if id_val == nil then
       id_val = cjson.null
     end
-    table.insert(arr, {d.type, d.origin or "", d.ip_type or "", id_val, d.expires_at or 0})
+    local stored_scenario = needs_stored_scenario(origin, d.scenario)
+    if stored_scenario ~= nil then
+      table.insert(arr, {d.type, origin, d.ip_type or "", id_val, d.expires_at or 0, stored_scenario})
+    else
+      table.insert(arr, {d.type, origin, d.ip_type or "", id_val, d.expires_at or 0})
+    end
   end
 
   return cjson.encode(arr), dict_ttl
@@ -228,12 +272,14 @@ function M.decode_cache_value(raw, now, existing_ttl)
         if id == cjson.null then
           id = nil
         end
+        local origin = e[2] or ""
         local d = {
           type = e[1],
-          origin = e[2] or "",
+          origin = origin,
           ip_type = e[3],
           id = id,
           expires_at = e[5],
+          scenario = derive_scenario(origin, e[6]),
         }
         if d.type ~= nil and not M.is_expired(d, now) then
           table.insert(list, d)
@@ -254,13 +300,15 @@ function M.decode_cache_value(raw, now, existing_ttl)
         expires_at = 0
       end
     end
+    local origin = decoded[2] or ""
     return {
       {
         type = decoded[1],
-        origin = decoded[2] or "",
+        origin = origin,
         ip_type = decoded[3],
         id = id,
         expires_at = expires_at,
+        scenario = derive_scenario(origin, decoded[5]),
       }
     }
   end
@@ -281,13 +329,15 @@ function M.decode_cache_value(raw, now, existing_ttl)
       expires_at = 0
     end
   end
+  local origin = parts[2] or ""
   return {
     {
       type = parts[1],
-      origin = parts[2] or "",
+      origin = origin,
       ip_type = parts[3],
       id = nil,
       expires_at = expires_at,
+      scenario = derive_scenario(origin, nil),
     }
   }
 end
