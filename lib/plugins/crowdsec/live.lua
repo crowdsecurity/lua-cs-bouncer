@@ -1,5 +1,6 @@
 local cjson = require "cjson"
 local utils = require "plugins.crowdsec.utils"
+local decision_utils = require "plugins.crowdsec.decisions"
 
 local live = {}
 live.__index = live
@@ -37,7 +38,7 @@ function live:live_query_api(ip, api_url, timeout, cache_expiration, api_key_hea
 
   if not res then
     ngx.log(ngx.ERR, "failed to query LAPI " .. link .. ": ".. err)
-    return true, nil, nil, "request failed: ".. err
+    return true, nil, nil, "request failed: ".. err, nil
   end
 
   return self:live_query_process(res, ip, cache_expiration, bouncing_on_type, link)
@@ -60,16 +61,33 @@ end
 -- @return string: the type of the decision
 -- @return string: the origin of the decision
 -- @return string: the error message if any
+-- @return number|nil: the id of the winning decision
 function live:live_query_tls(ip, api_url, timeout, cache_expiration, user_agent, ssl_verify, ssl_client_cert, ssl_client_priv_key, bouncing_on_type, scenarios_containing, scenarios_not_containing)
   local link = api_url .. "/v1/decisions?ip=" .. ip .. utils.scenario_filters(scenarios_containing, scenarios_not_containing)
   local res, err = utils.get_remediation_http_request_tls(link, timeout, user_agent, ssl_verify, ssl_client_cert, ssl_client_priv_key)
 
   if not res then
     ngx.log(ngx.ERR, "failed to query LAPI " .. link .. ": ".. err)
-    return true, nil, nil, "request failed: ".. err
+    return true, nil, nil, "request failed: ".. err, nil
   end
 
   return self:live_query_process(res, ip, cache_expiration, bouncing_on_type, link)
+end
+
+local function cache_none(ip, cache_expiration)
+  local key, _ = utils.item_to_string(ip, "ip")
+  if key == nil then
+    ngx.log(ngx.WARN, "[Crowdsec] Failed to parse IP address for caching: " .. tostring(ip) .. " - skipping cache")
+    return
+  end
+  local succ, err, forcible = live.cache:set("decision_cache/" .. key, "none", cache_expiration, 1)
+  ngx.log(ngx.DEBUG, "[CACHE] Adding '" .. key .. "' in cache for '" .. cache_expiration .. "' seconds") --debug
+  if not succ then
+    ngx.log(ngx.ERR, "failed to add ip '" .. ip .. "' in cache: " .. err)
+  end
+  if forcible then
+    ngx.log(ngx.ERR, "Lua shared dict (crowdsec cache) is full, please increase dict size in config")
+  end
 end
 
 --- Process the HTTP response from the CrowdSec API for live queries
@@ -82,56 +100,75 @@ end
 -- @return string: the type of the decision
 -- @return string: the origin of the decision
 -- @return string: the error message if any
+-- @return number|nil: the id of the winning decision
 function live:live_query_process(res, ip, cache_expiration, bouncing_on_type, link)
   local status = res.status
   local body = res.body
-  if status~=200 then
-    return true, nil, nil, "Http error " .. status .. " while talking to LAPI (" .. link .. ")"
+  if status ~= 200 then
+    return true, nil, nil, "Http error " .. status .. " while talking to LAPI (" .. link .. ")", nil
   end
 
-  --- TODO (after metrics merge) see if following code can be refactored
-  if body == "null" then -- no result from API, no decision for this IP
-    -- set ip in cache and DON'T block it
-    local key,_ = utils.item_to_string(ip, "ip")
-    if key == nil then
-      ngx.log(ngx.WARN, "[Crowdsec] Failed to parse IP address for caching: " .. tostring(ip) .. " - skipping cache")
-      return true, nil, nil, nil
-    end
-    local succ, err, forcible = live.cache:set("decision_cache/" .. key, "none", cache_expiration, 1)
-    --
-    ngx.log(ngx.DEBUG, "[CACHE] Adding '" .. key .. "' in cache for '" .. cache_expiration .. "' seconds") --debug
-    if not succ then
-      ngx.log(ngx.ERR, "failed to add ip '" .. ip .. "' in cache: ".. err)
-    end
-    if forcible then
-      ngx.log(ngx.ERR, "Lua shared dict (crowdsec cache) is full, please increase dict size in config")
-    end
-    return true, nil, nil, nil
+  if body == nil or body == "" or body == "null" then
+    cache_none(ip, cache_expiration)
+    return true, nil, nil, nil, nil
   end
-  local decision = cjson.decode(body)[1]
 
-  if decision.origin == "lists" and decision.scenario ~= nil then
-    decision.origin = "lists:" .. decision.scenario
+  local ok_decode, decoded = pcall(cjson.decode, body)
+  if not ok_decode or decoded == nil or decoded == cjson.null or type(decoded) ~= "table" or #decoded == 0 then
+    cache_none(ip, cache_expiration)
+    return true, nil, nil, nil, nil
   end
-  local cache_value = decision.type .. "/" .. decision.origin
-  local key,_ = utils.item_to_string(decision.value, decision.scope)
-  if key == nil then
-    ngx.log(ngx.WARN, "[Crowdsec] Failed to parse decision value for caching: " .. tostring(decision.value) .. " with scope: " .. tostring(decision.scope) .. " - skipping cache")
-    return true, nil, nil, nil
+
+  local best = nil
+  for _, decision in ipairs(decoded) do
+    if type(decision) == "table" and (bouncing_on_type == decision.type or bouncing_on_type == "all") then
+      local origin = decision.origin or ""
+      if origin == "lists" and decision.scenario ~= nil then
+        origin = "lists:" .. decision.scenario
+      end
+      local key, ip_type = utils.item_to_string(decision.value, decision.scope)
+      if key == nil then
+        ngx.log(ngx.WARN, "[Crowdsec] Failed to parse decision value for caching: " .. tostring(decision.value) .. " with scope: " .. tostring(decision.scope) .. " - skipping decision")
+      else
+        local duration_ttl = nil
+        if type(decision.duration) == "string" and decision.duration ~= "" then
+          local parsed_ttl, parse_err = decision_utils.parse_duration(decision.duration)
+          if parse_err == nil and parsed_ttl > 0 then
+            duration_ttl = parsed_ttl
+          end
+        end
+        local candidate = {
+          type = decision.type,
+          origin = origin,
+          ip_type = ip_type,
+          id = decision.id,
+          expires_at = duration_ttl,
+          key = key,
+          value = decision.value,
+        }
+        if decision_utils.is_higher_precedence(candidate, best) then
+          best = candidate
+        end
+      end
+    end
   end
-  local succ, err, forcible = live.cache:set("decision_cache/" .. key, cache_value, cache_expiration, 0)
-  ngx.log(ngx.DEBUG, "[CACHE] Adding '" .. key .. "' in cache for '" .. cache_expiration .. "' seconds with decision type'" .. decision.type .. "'with origin'" .. decision.origin ) --debug
+
+  if best == nil then
+    cache_none(ip, cache_expiration)
+    return true, nil, nil, nil, nil
+  end
+
+  local cache_value = decision_utils.encode_single(best)
+  local succ, err, forcible = live.cache:set("decision_cache/" .. best.key, cache_value, cache_expiration, 0)
+  ngx.log(ngx.DEBUG, "[CACHE] Adding '" .. best.key .. "' in cache for '" .. cache_expiration .. "' seconds with decision type'" .. best.type .. "'with origin'" .. best.origin) --debug
   if not succ then
-    ngx.log(ngx.ERR, "failed to add ".. decision.value .." : "..err)
+    ngx.log(ngx.ERR, "failed to add " .. tostring(best.value) .. " : " .. err)
   end
   if forcible then
     ngx.log(ngx.ERR, "Lua shared dict (crowdsec cache) is full, please increase dict size in config")
   end
-  if bouncing_on_type == decision.type or bouncing_on_type == "all" then
-    return false, decision.type, decision.origin, nil
-  else
-    return true, nil, nil, nil
-  end
+
+  return false, best.type, best.origin, nil, best.id
 end
 
 return live
