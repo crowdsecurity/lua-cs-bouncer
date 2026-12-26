@@ -9,9 +9,11 @@ metrics.cache = ngx.shared.crowdsec_cache
 
 
 -- Constructor for the store
+-- Called from init(). The component data is kept out of the shared dict, which
+-- can evict it when it is full.
 function metrics:new(userAgent)
   local info = osinfo.get_os_info()
-  self.cache:set("metrics_data", cjson.encode({
+  self.component = cjson.encode({
     version = userAgent,
     os = {
       name = info["NAME"];
@@ -20,7 +22,7 @@ function metrics:new(userAgent)
     type="lua-bouncer",
     name="nginx bouncer",
     utc_startup_timestamp = ngx.time(),
-  }))
+  })
 end
 
 
@@ -96,7 +98,6 @@ end
 -- Export the store data to JSON
 function metrics:toJson(window)
   local metrics_array = {}
-  local metrics_data = self.cache:get("metrics_data")
   local keys = metrics:get_all_keys()
   for  _,key in ipairs(keys or {}) do
     local cache_key = "metrics_" .. key
@@ -134,7 +135,7 @@ function metrics:toJson(window)
   end
 
   local remediation_components = {}
-  local remediation_component = cjson.decode(metrics_data)
+  local remediation_component = cjson.decode(self.component)
   remediation_component["feature_flags"] = setmetatable({}, cjson.array_mt)
   remediation_component["metrics"]= {
     {

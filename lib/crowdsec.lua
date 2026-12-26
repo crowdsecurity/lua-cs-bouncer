@@ -209,6 +209,7 @@ function csmod.init(configFile, userAgent)
     end
   end
 
+  metrics:new(runtime.userAgent)
   local succ, err, forcible = runtime.cache:set("metrics_startup_time", ngx.time())  -- to make sure we have only one thread sending metrics
   if not succ then
     ngx.log(ngx.ERR, "failed to add metrics_startup_time key in cache: "..err)
@@ -317,13 +318,13 @@ function csmod.SetupMetrics()
   local first_run = runtime.cache:get("metrics_first_run")
   if first_run then
     ngx.log(ngx.DEBUG, "First run for setup metrics ")
-    metrics:new(runtime.userAgent)
     runtime.cache:set("metrics_first_run",false)
     Setup_metrics_timer()
     return
   end
   local started = runtime.cache:get("metrics_startup_time")
-  if ngx.time() - started >= METRICS_PERIOD then
+  -- nil when the full dict evicted it: this timer is due
+  if not started or ngx.time() - started >= METRICS_PERIOD then
     if runtime.conf["MODE"] == "stream" then
       stream:refresh_metrics()
     end

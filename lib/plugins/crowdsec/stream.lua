@@ -23,6 +23,9 @@ local function get_decisions_count()
       -- Decision key: decision_cache/ipv4_4294967295_1679502004
       -- decision string ban/lists:crowdsec_public_scanners/ipv4
       local decision_string = stream.cache:get(key)
+      if decision_string == nil then -- deleted or evicted since get_keys()
+        goto continue
+      end
       local  t = utils.split_on_delimiter(decision_string,"/")
       if t == nil then
         ngx.log(ngx.ERR, "decision string without /" .. decision_string)
